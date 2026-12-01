@@ -54,6 +54,21 @@ def register_prompts(commit_message: str | None = None, alias: str | None = None
     return versions
 
 
+def ensure_prompts(alias: str | None = "production") -> dict[str, int]:
+    """Idempotent auto-registration used by arbiter at startup / first use.
+
+    Registers the code templates (new version only if the text changed) and points `alias` at the
+    latest version ONLY for prompts that don't have that alias yet, so promotions/rollbacks done in
+    Lab 2 are never overwritten.
+    """
+    versions = register_prompts(commit_message="Auto-registered by arbiter")
+    if alias:
+        for name, version in versions.items():
+            if mlflow.genai.load_prompt(f"prompts:/{name}@{alias}", allow_missing=True) is None:
+                mlflow.genai.set_prompt_alias(name, alias=alias, version=version)
+    return versions
+
+
 def main() -> None:
     from config import setup_mlflow
 

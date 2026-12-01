@@ -64,6 +64,8 @@ def _chat(system: str, user: str, json_mode: bool = False) -> str:
                 {"role": "user", "content": user},
             ],
             temperature=_temperature(),
+            # Cap output: an uncapped JSON-mode review occasionally runs away (>90s) and gets cut off upstream
+            max_tokens=int(os.environ.get("ARBITER_MAX_TOKENS", "4096")),
         )
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}

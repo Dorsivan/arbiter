@@ -6,6 +6,8 @@ Environment:
     ARBITER_PROMPT_SOURCE     "registry" (default) or "code"
     ARBITER_PROMPT_ALIAS      alias to load, default "production"
     ARBITER_PROMPT_CACHE_TTL  seconds to cache a resolved prompt, default 30
+    ARBITER_AUTO_REGISTER_PROMPTS  "true" (default): if a prompt/alias is missing in the registry,
+                              register the code templates (and the alias if absent) once, then load
 
 When the registry is unreachable or the prompt/alias is missing, the code
 constants in ``app.prompts`` are used and a warning is logged, so the app keeps
@@ -116,6 +118,25 @@ def _load_from_registry(step: str, role: str, alias: str) -> LoadedPrompt | None
     )
 
 
+_auto_registered: set[str] = set()
+
+
+def _auto_register(alias: str) -> bool:
+    """Register all prompts once per process/alias when the registry is missing them."""
+    if os.environ.get("ARBITER_AUTO_REGISTER_PROMPTS", "true").lower() != "true" or alias in _auto_registered:
+        return False
+    _auto_registered.add(alias)
+    try:
+        from register_prompts import ensure_prompts
+
+        ensure_prompts(alias=alias)
+        logger.info("Auto-registered arbiter prompts in the MLflow Prompt Registry (alias %s)", alias)
+        return True
+    except Exception as exc:
+        logger.warning("Auto-registration of prompts failed (%s); using code fallback", exc)
+        return False
+
+
 def get_prompt(step: str, role: str) -> LoadedPrompt:
     if (step, role) not in _CODE_CONSTANTS:
         raise ValueError(f"Unknown prompt {step}/{role}")
@@ -130,7 +151,10 @@ def get_prompt(step: str, role: str) -> LoadedPrompt:
         if hit and now - hit[0] < ttl:
             return hit[1]
 
-    loaded = _load_from_registry(step, role, alias) or code_prompt(step, role)
+    loaded = _load_from_registry(step, role, alias)
+    if loaded is None and _auto_register(alias):
+        loaded = _load_from_registry(step, role, alias)
+    loaded = loaded or code_prompt(step, role)
     with _lock:
         _cache[key] = (now, loaded)
     return loaded

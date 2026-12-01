@@ -1,3 +1,4 @@
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -21,10 +22,13 @@ async def lifespan(app: FastAPI):
         importlib.import_module("mlflow.anthropic").autolog()  # keep `mlflow` a module-level name
     else:
         mlflow.openai.autolog()
-    if os.environ.get("ARBITER_REGISTER_PROMPTS_ON_START", "false").lower() == "true":
-        from register_prompts import register_prompts
+    if os.environ.get("ARBITER_REGISTER_PROMPTS_ON_START", "true").lower() == "true":
+        from register_prompts import ensure_prompts
 
-        register_prompts(commit_message="Registered on arbiter startup")
+        try:
+            ensure_prompts(alias=os.environ.get("ARBITER_PROMPT_ALIAS", "production"))
+        except Exception as exc:  # MLflow down must not stop the API; prompt_store falls back to code
+            logging.getLogger(__name__).warning("Prompt auto-registration on startup failed: %s", exc)
     yield
 
 
