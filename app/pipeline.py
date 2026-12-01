@@ -26,6 +26,9 @@ def get_openai_client() -> OpenAI:
         _openai_client = OpenAI(
             base_url=os.environ.get("OPENAI_API_BASE", "http://localhost:8000/v1"),
             api_key=os.environ.get("OPENAI_API_KEY", "EMPTY"),
+            # Router reloads / gateway restarts drop pooled connections; retry instead of failing a lab
+            max_retries=int(os.environ.get("ARBITER_MAX_RETRIES", "5")),
+            timeout=float(os.environ.get("ARBITER_TIMEOUT_S", "300")),
         )
     return _openai_client
 
