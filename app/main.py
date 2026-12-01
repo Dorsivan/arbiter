@@ -16,9 +16,9 @@ async def lifespan(app: FastAPI):
     setup_mlflow()
     backend = os.environ.get("LLM_BACKEND", "openai")
     if backend == "anthropic":
-        import mlflow.anthropic
+        import importlib
 
-        mlflow.anthropic.autolog()
+        importlib.import_module("mlflow.anthropic").autolog()  # keep `mlflow` a module-level name
     else:
         mlflow.openai.autolog()
     if os.environ.get("ARBITER_REGISTER_PROMPTS_ON_START", "false").lower() == "true":
