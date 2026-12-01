@@ -57,15 +57,23 @@ def register_prompts(commit_message: str | None = None, alias: str | None = None
 def ensure_prompts(alias: str | None = "production") -> dict[str, int]:
     """Idempotent auto-registration used by arbiter at startup / first use.
 
-    Registers the code templates (new version only if the text changed) and points `alias` at the
-    latest version ONLY for prompts that don't have that alias yet, so promotions/rollbacks done in
-    Lab 2 are never overwritten.
+    Only creates prompts that don't exist yet (v1 from the code template) and only sets `alias`
+    where it is missing. Existing prompts are never re-registered, so versions/promotions/rollbacks
+    done in Lab 2 are left untouched (no spurious v3, v4, ... on every restart).
     """
-    versions = register_prompts(commit_message="Auto-registered by arbiter")
-    if alias:
-        for name, version in versions.items():
-            if mlflow.genai.load_prompt(f"prompts:/{name}@{alias}", allow_missing=True) is None:
-                mlflow.genai.set_prompt_alias(name, alias=alias, version=version)
+    versions: dict[str, int] = {}
+    for prompt in PROMPTS:
+        latest = mlflow.genai.load_prompt(f"prompts:/{prompt['name']}@latest", allow_missing=True)
+        if latest is None:
+            latest = mlflow.genai.register_prompt(
+                name=prompt["name"],
+                template=prompt["template"],
+                commit_message="Auto-registered by arbiter",
+                tags=prompt["tags"],
+            )
+        versions[prompt["name"]] = int(latest.version)
+        if alias and mlflow.genai.load_prompt(f"prompts:/{prompt['name']}@{alias}", allow_missing=True) is None:
+            mlflow.genai.set_prompt_alias(prompt["name"], alias=alias, version=int(latest.version))
     return versions
 
 
