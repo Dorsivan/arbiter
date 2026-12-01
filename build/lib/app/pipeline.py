@@ -1,3 +1,4 @@
+import logging
 import json
 import os
 import re
@@ -9,6 +10,7 @@ from openai import OpenAI
 from app.models import GenerateRequest, GenerateResponse, ResourcePlan, ReviewResult
 from app.prompt_store import get_prompt, resolved_prompts
 
+logger = logging.getLogger(__name__)
 LLM_BACKEND = os.environ.get("LLM_BACKEND", "openai")
 MODEL_NAME = os.environ.get("MODEL_NAME", "")
 
@@ -65,12 +67,40 @@ def _chat(system: str, user: str, json_mode: bool = False) -> str:
             ],
             temperature=_temperature(),
             # Cap output: an uncapped JSON-mode review occasionally runs away (>90s) and gets cut off upstream
-            max_tokens=int(os.environ.get("ARBITER_MAX_TOKENS", "4096")),
+            max_tokens=int(os.environ.get("ARBITER_MAX_TOKENS", "8192")),
         )
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
         response = client.chat.completions.create(**kwargs)
         return response.choices[0].message.content or ""
+
+
+def _chat_json(system: str, user: str) -> dict:
+    """JSON-mode call with one repair retry.
+
+    A long answer can be cut off at max_tokens (or the model adds stray text), which used to
+    surface as a bare JSONDecodeError. Retry once asking for compact, complete JSON; then raise a
+    clear error that says what happened.
+    """
+    raw = _chat(system, user, json_mode=True)
+    try:
+        return _extract_json(raw)
+    except json.JSONDecodeError as first:
+        logger.warning("Model returned invalid/truncated JSON (%d chars): %s; retrying once", len(raw), first)
+        retry_user = (
+            user
+            + "\n\nIMPORTANT: your previous answer was not valid JSON (it was probably cut off). "
+            "Answer again with ONE complete, compact JSON object only: no prose, no markdown, "
+            "keep every list short."
+        )
+        raw2 = _chat(system, retry_user, json_mode=True)
+        try:
+            return _extract_json(raw2)
+        except json.JSONDecodeError as second:
+            raise ValueError(
+                f"Model did not return valid JSON after a retry ({len(raw2)} chars, error: {second}). "
+                "If the answer is long, raise ARBITER_MAX_TOKENS (default 8192)."
+            ) from second
 
 
 def _extract_json(text: str) -> dict:
@@ -87,8 +117,7 @@ def analyze(
     user_msg = get_prompt("analyze", "user").format(
         description=description, repo_line=repo_line, namespace=namespace
     )
-    raw = _chat(get_prompt("analyze", "system").format(), user_msg, json_mode=True)
-    data = _extract_json(raw)
+    data = _chat_json(get_prompt("analyze", "system").format(), user_msg)
     return ResourcePlan(**data)
 
 
@@ -114,8 +143,7 @@ def review(manifests: str, resource_plan: ResourcePlan) -> ReviewResult:
         expected_resources=", ".join(resource_plan.resources),
         manifests=manifests,
     )
-    raw = _chat(get_prompt("review", "system").format(), user_msg, json_mode=True)
-    data = _extract_json(raw)
+    data = _chat_json(get_prompt("review", "system").format(), user_msg)
     return ReviewResult(**data)
 
 
