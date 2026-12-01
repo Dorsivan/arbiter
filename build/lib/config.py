@@ -14,23 +14,17 @@ _SA_TOKEN = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 
 
 def _apply_mlflow_auth() -> None:
-    """Use the pod ServiceAccount token for the RHOAI MLflow when no auth provider exists.
+    """Prefer an explicit MLFLOW_TRACKING_TOKEN, else the pod ServiceAccount token.
 
-    MLflow 3.10.x has no `kubernetes-namespaced` request-auth provider, so MLFLOW_TRACKING_AUTH
-    would be ignored and requests would be unauthenticated. An explicit MLFLOW_TRACKING_TOKEN wins.
+    MLFLOW_TRACKING_AUTH is disabled whenever a token is available: 3.10 has no
+    `kubernetes-namespaced` provider, and newer clients' provider doesn't authenticate through the
+    RHOAI 3.4 gateway (requests would get the HTML login page -> "Invalid JSON").
     """
-    import importlib.metadata as md
-
-    auth = os.environ.get("MLFLOW_TRACKING_AUTH")
-    try:
-        if auth and any(e.name == auth for e in md.entry_points(group="mlflow.request_auth_provider")):
-            return
-    except Exception:
-        pass
-    os.environ.pop("MLFLOW_TRACKING_AUTH", None)
     if not os.environ.get("MLFLOW_TRACKING_TOKEN") and os.path.exists(_SA_TOKEN):
         with open(_SA_TOKEN) as f:
             os.environ["MLFLOW_TRACKING_TOKEN"] = f.read().strip()
+    if os.environ.get("MLFLOW_TRACKING_TOKEN"):
+        os.environ.pop("MLFLOW_TRACKING_AUTH", None)
 
 
 def setup_mlflow(experiment_name: str | None = None) -> None:

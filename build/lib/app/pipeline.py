@@ -11,8 +11,20 @@ from app.models import GenerateRequest, GenerateResponse, ResourcePlan, ReviewRe
 from app.prompt_store import get_prompt, resolved_prompts
 
 logger = logging.getLogger(__name__)
-LLM_BACKEND = os.environ.get("LLM_BACKEND", "openai")
-MODEL_NAME = os.environ.get("MODEL_NAME", "")
+# Read at call time (not import time): notebooks often set env after `import app.pipeline`.
+def _backend() -> str:
+    return os.environ.get("LLM_BACKEND", "openai")
+
+
+def _model() -> str:
+    return os.environ.get("MODEL_NAME", "")
+
+
+_CONFIG_HELP = (
+    "arbiter is not configured: {missing} not set. In the workshop workbench these come from the "
+    "project's env automatically; in a notebook run `from common import workshop_env; workshop_env.load_env()` "
+    "first. Outside the cluster set OPENAI_API_BASE, OPENAI_API_KEY and MODEL_NAME yourself."
+)
 
 
 def _temperature() -> float:
@@ -22,12 +34,21 @@ _openai_client: OpenAI | None = None
 _anthropic_client: anthropic.Anthropic | None = None
 
 
+_openai_client_key: tuple | None = None
+
+
 def get_openai_client() -> OpenAI:
-    global _openai_client
-    if _openai_client is None:
+    global _openai_client, _openai_client_key
+    base = os.environ.get("OPENAI_API_BASE", "")
+    key = os.environ.get("OPENAI_API_KEY", "")
+    missing = [n for n, v in (("OPENAI_API_BASE", base), ("MODEL_NAME", _model())) if not v]
+    if missing:
+        raise RuntimeError(_CONFIG_HELP.format(missing=", ".join(missing)))
+    if _openai_client is None or _openai_client_key != (base, key):
+        _openai_client_key = (base, key)
         _openai_client = OpenAI(
-            base_url=os.environ.get("OPENAI_API_BASE", "http://localhost:8000/v1"),
-            api_key=os.environ.get("OPENAI_API_KEY", "EMPTY"),
+            base_url=base,
+            api_key=key or "EMPTY",
             # Router reloads / gateway restarts drop pooled connections; retry instead of failing a lab
             max_retries=int(os.environ.get("ARBITER_MAX_RETRIES", "5")),
             timeout=float(os.environ.get("ARBITER_TIMEOUT_S", "300")),
@@ -43,9 +64,9 @@ def get_anthropic_client() -> anthropic.Anthropic:
 
 
 def _chat(system: str, user: str, json_mode: bool = False) -> str:
-    if LLM_BACKEND == "anthropic":
+    if _backend() == "anthropic":
         client = get_anthropic_client()
-        model = MODEL_NAME or "claude-opus-4-6"
+        model = _model() or "claude-opus-4-6"
         response = client.messages.create(
             model=model,
             max_tokens=16000,
@@ -60,7 +81,7 @@ def _chat(system: str, user: str, json_mode: bool = False) -> str:
     else:
         client = get_openai_client()
         kwargs = dict(
-            model=MODEL_NAME,
+            model=_model(),
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
@@ -153,7 +174,7 @@ def _tag_trace() -> None:
         resolved = resolved_prompts()
         tags = {
             "arbiter.prompt_alias": os.environ.get("ARBITER_PROMPT_ALIAS", "production"),
-            "arbiter.model": MODEL_NAME or LLM_BACKEND,
+            "arbiter.model": _model() or _backend(),
         }
         for name, info in resolved.items():
             tags[f"arbiter.prompt.{name}"] = (
